@@ -1,0 +1,30 @@
+﻿# Environment and secrets
+.env
+.env.*
+*.env
+backend/.env
+frontend/.env
+monitoring-agent/.env
+
+# Dependencies
+node_modules/
+*/node_modules/
+backend/node_modules/
+frontend/node_modules/
+monitoring-agent/node_modules/
+
+# Build artifacts & logs
+dist/
+frontend/dist/
+build/
+coverage/
+.cache/
+*.log
+
+# OS & Temp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Archives
+*.zip

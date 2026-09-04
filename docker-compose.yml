@@ -1,0 +1,27 @@
+﻿version: '3.8'
+
+services:
+  infrawatch-backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: infrawatch-backend
+    ports:
+      - "5000:5000"
+    environment:
+      - PORT=5000
+      - NODE_ENV=production
+      - CLIENT_URL=http://localhost:5173
+    restart: unless-stopped
+
+  infrawatch-frontend:
+    image: node:20-alpine
+    container_name: infrawatch-frontend
+    working_dir: /app/frontend
+    volumes:
+      - ./frontend:/app/frontend
+    ports:
+      - "5173:5173"
+    command: npm run dev -- --host 0.0.0.0 --port 5173
+    depends_on:
+      - infrawatch-backend

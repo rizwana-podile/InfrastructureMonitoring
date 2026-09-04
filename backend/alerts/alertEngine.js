@@ -1,0 +1,200 @@
+const Alert = require('../models/Alert');
+const Server = require('../models/Server');
+const Threshold = require('../models/Threshold');
+const { createNotification } = require('../notifications/notificationService');
+const { broadcastAlert, broadcastServerStatus } = require('../socket/socketHandler');
+
+// Default fallback thresholds
+const DEFAULT_THRESHOLDS = {
+  cpuWarning: 70,
+  cpuCritical: 90,
+  memoryWarning: 75,
+  memoryCritical: 90,
+  diskWarning: 80,
+  diskCritical: 95,
+  networkWarningMbps: 100,
+  networkCriticalMbps: 250,
+};
+
+// Generate unique readable alert ID
+const generateAlertId = () => {
+  const timestamp = Date.now().toString().slice(-5);
+  const random = Math.floor(100 + Math.random() * 900);
+  return `ALT-${timestamp}-${random}`;
+};
+
+// Get active threshold for a server (custom or global)
+const getServerThresholds = async (serverId) => {
+  let threshold = await Threshold.findOne({ serverId });
+  if (!threshold) {
+    threshold = await Threshold.findOne({ isGlobal: true });
+  }
+  return threshold || DEFAULT_THRESHOLDS;
+};
+
+// Evaluate incoming metric against thresholds
+const evaluateMetrics = async (server, metricData) => {
+  try {
+    const thresholds = await getServerThresholds(server._id);
+
+    const checks = [
+      {
+        metric: 'cpu',
+        name: 'CPU Utilization',
+        value: metricData.cpu.usagePercent,
+        warning: thresholds.cpuWarning || 70,
+        critical: thresholds.cpuCritical || 90,
+        unit: '%',
+      },
+      {
+        metric: 'memory',
+        name: 'Memory Utilization',
+        value: metricData.memory.usagePercent,
+        warning: thresholds.memoryWarning || 75,
+        critical: thresholds.memoryCritical || 90,
+        unit: '%',
+      },
+      {
+        metric: 'disk',
+        name: 'Disk Utilization',
+        value: metricData.disk.usagePercent,
+        warning: thresholds.diskWarning || 80,
+        critical: thresholds.diskCritical || 95,
+        unit: '%',
+      },
+    ];
+
+    for (const check of checks) {
+      let targetSeverity = null;
+      let thresholdValue = 0;
+
+      if (check.value >= check.critical) {
+        targetSeverity = 'CRITICAL';
+        thresholdValue = check.critical;
+      } else if (check.value >= check.warning) {
+        targetSeverity = 'WARNING';
+        thresholdValue = check.warning;
+      }
+
+      // Find any existing active alert for this server and metric
+      const existingAlert = await Alert.findOne({
+        serverId: server._id,
+        metric: check.metric,
+        status: { $in: ['OPEN', 'ACKNOWLEDGED'] },
+      });
+
+      if (targetSeverity) {
+        // Condition breached
+        if (existingAlert) {
+          // Escalation check: If existing was WARNING and now CRITICAL
+          if (existingAlert.severity === 'WARNING' && targetSeverity === 'CRITICAL') {
+            existingAlert.severity = 'CRITICAL';
+            existingAlert.currentValue = check.value;
+            existingAlert.threshold = thresholdValue;
+            existingAlert.message = `[CRITICAL ESCALATION] ${server.name} ${check.name} reached ${check.value.toFixed(1)}${check.unit} (threshold: ${thresholdValue}${check.unit})`;
+            await existingAlert.save();
+
+            broadcastAlert(existingAlert, 'escalated');
+            await createNotification({
+              title: `🔴 Critical Alert: ${server.name}`,
+              message: `${check.name} surged to ${check.value.toFixed(1)}${check.unit} (Critical Threshold: ${thresholdValue}${check.unit})`,
+              type: 'alert',
+              severity: 'critical',
+              relatedId: existingAlert.alertId,
+              link: '/alerts',
+            });
+          } else {
+            // Deduplication: Update current value without spamming new alerts
+            existingAlert.currentValue = check.value;
+            await existingAlert.save();
+          }
+        } else {
+          // Create new alert
+          const alertId = generateAlertId();
+          const message = `[${targetSeverity}] ${server.name} ${check.name} is ${check.value.toFixed(1)}${check.unit} (exceeds ${targetSeverity.toLowerCase()} threshold of ${thresholdValue}${check.unit})`;
+
+          const newAlert = await Alert.create({
+            alertId,
+            serverId: server._id,
+            serverName: server.name,
+            metric: check.metric,
+            currentValue: check.value,
+            threshold: thresholdValue,
+            unit: check.unit,
+            severity: targetSeverity,
+            status: 'OPEN',
+            message,
+          });
+
+          broadcastAlert(newAlert, 'created');
+
+          await createNotification({
+            title: `${targetSeverity === 'CRITICAL' ? '🔴' : '🟡'} ${targetSeverity} Alert: ${server.name}`,
+            message: `${check.name} reached ${check.value.toFixed(1)}${check.unit} (Threshold: ${thresholdValue}${check.unit})`,
+            type: 'alert',
+            severity: targetSeverity.toLowerCase(),
+            relatedId: alertId,
+            link: '/alerts',
+          });
+        }
+      } else {
+        // Metric is below warning threshold: Auto-resolve if active alert exists
+        if (existingAlert && check.value < check.warning - 2) { // 2% hysteresis buffer
+          existingAlert.status = 'RESOLVED';
+          existingAlert.resolvedAt = new Date();
+          existingAlert.resolvedBy = 'System (Auto-Recovery)';
+          existingAlert.currentValue = check.value;
+          await existingAlert.save();
+
+          broadcastAlert(existingAlert, 'resolved');
+
+          await createNotification({
+            title: `🟢 Alert Resolved: ${server.name}`,
+            message: `${check.name} returned to normal (${check.value.toFixed(1)}${check.unit}). Alert auto-resolved.`,
+            type: 'recovery',
+            severity: 'success',
+            relatedId: existingAlert.alertId,
+            link: '/alerts',
+          });
+        }
+      }
+    }
+
+    // Determine overall server health status based on active alerts
+    await updateServerStatus(server._id);
+  } catch (error) {
+    console.error('[AlertEngine] Error evaluating metrics:', error);
+  }
+};
+
+// Recalculate server status based on active alerts
+const updateServerStatus = async (serverId) => {
+  try {
+    const activeAlerts = await Alert.find({
+      serverId,
+      status: { $in: ['OPEN', 'ACKNOWLEDGED'] },
+    });
+
+    let newStatus = 'online';
+    if (activeAlerts.some((a) => a.severity === 'CRITICAL')) {
+      newStatus = 'critical';
+    } else if (activeAlerts.some((a) => a.severity === 'WARNING')) {
+      newStatus = 'warning';
+    }
+
+    const server = await Server.findById(serverId);
+    if (server && server.status !== newStatus) {
+      server.status = newStatus;
+      await server.save();
+      broadcastServerStatus(server._id, newStatus, server.lastHeartbeat);
+    }
+  } catch (error) {
+    console.error('[AlertEngine] Error updating server status:', error);
+  }
+};
+
+module.exports = {
+  evaluateMetrics,
+  updateServerStatus,
+  getServerThresholds,
+};

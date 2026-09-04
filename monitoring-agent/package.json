@@ -1,0 +1,15 @@
+{
+  "name": "infrawatch-monitoring-agent",
+  "version": "1.0.0",
+  "description": "InfraWatch Host Metrics Telemetry Collector and Simulator",
+  "main": "agent.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node agent.js",
+    "simulate": "node agent.js --simulate",
+    "host": "node agent.js --host"
+  },
+  "keywords": ["metrics", "agent", "collector", "infrawatch"],
+  "author": "InfraWatch",
+  "license": "MIT"
+}
