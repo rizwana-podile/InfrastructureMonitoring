@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const Alert = require('../models/Alert');
 const Server = require('../models/Server');
 const Threshold = require('../models/Threshold');
@@ -19,8 +20,63 @@ const DEFAULT_THRESHOLDS = {
 // Generate unique readable alert ID
 const generateAlertId = () => {
   const timestamp = Date.now().toString().slice(-5);
-  const random = Math.floor(100 + Math.random() * 900);
+  const random = crypto.randomBytes(2).toString('hex').toUpperCase();
   return `ALT-${timestamp}-${random}`;
+};
+
+// Build metric threshold checks, preserving 0 thresholds and ignoring non-finite readings
+const buildMetricChecks = (metricData, thresholds = DEFAULT_THRESHOLDS) => {
+  if (!metricData || typeof metricData !== 'object') return [];
+  const t = thresholds || DEFAULT_THRESHOLDS;
+
+  const candidates = [
+    {
+      metric: 'cpu',
+      name: 'CPU Utilization',
+      value: metricData.cpu?.usagePercent,
+      warning: t.cpuWarning ?? DEFAULT_THRESHOLDS.cpuWarning,
+      critical: t.cpuCritical ?? DEFAULT_THRESHOLDS.cpuCritical,
+      unit: '%',
+    },
+    {
+      metric: 'memory',
+      name: 'Memory Utilization',
+      value: metricData.memory?.usagePercent,
+      warning: t.memoryWarning ?? DEFAULT_THRESHOLDS.memoryWarning,
+      critical: t.memoryCritical ?? DEFAULT_THRESHOLDS.memoryCritical,
+      unit: '%',
+    },
+    {
+      metric: 'disk',
+      name: 'Disk Utilization',
+      value: metricData.disk?.usagePercent,
+      warning: t.diskWarning ?? DEFAULT_THRESHOLDS.diskWarning,
+      critical: t.diskCritical ?? DEFAULT_THRESHOLDS.diskCritical,
+      unit: '%',
+    },
+  ];
+
+  return candidates.filter((c) => typeof c.value === 'number' && Number.isFinite(c.value));
+};
+
+const evaluateThresholdLevel = (value, warning, critical) => {
+  if (value >= critical) {
+    return { targetSeverity: 'CRITICAL', thresholdValue: critical };
+  }
+  if (value >= warning) {
+    return { targetSeverity: 'WARNING', thresholdValue: warning };
+  }
+  return { targetSeverity: null, thresholdValue: 0 };
+};
+
+const shouldAutoResolve = (value, warning, hysteresis = 2) => {
+  return typeof value === 'number' && Number.isFinite(value) && value < warning - hysteresis;
+};
+
+const deriveServerStatusFromAlerts = (activeAlerts = []) => {
+  if (activeAlerts.some((a) => a.severity === 'CRITICAL')) return 'critical';
+  if (activeAlerts.some((a) => a.severity === 'WARNING')) return 'warning';
+  return 'online';
 };
 
 // Get active threshold for a server (custom or global)
@@ -36,45 +92,14 @@ const getServerThresholds = async (serverId) => {
 const evaluateMetrics = async (server, metricData) => {
   try {
     const thresholds = await getServerThresholds(server._id);
-
-    const checks = [
-      {
-        metric: 'cpu',
-        name: 'CPU Utilization',
-        value: metricData.cpu.usagePercent,
-        warning: thresholds.cpuWarning || 70,
-        critical: thresholds.cpuCritical || 90,
-        unit: '%',
-      },
-      {
-        metric: 'memory',
-        name: 'Memory Utilization',
-        value: metricData.memory.usagePercent,
-        warning: thresholds.memoryWarning || 75,
-        critical: thresholds.memoryCritical || 90,
-        unit: '%',
-      },
-      {
-        metric: 'disk',
-        name: 'Disk Utilization',
-        value: metricData.disk.usagePercent,
-        warning: thresholds.diskWarning || 80,
-        critical: thresholds.diskCritical || 95,
-        unit: '%',
-      },
-    ];
+    const checks = buildMetricChecks(metricData, thresholds);
 
     for (const check of checks) {
-      let targetSeverity = null;
-      let thresholdValue = 0;
-
-      if (check.value >= check.critical) {
-        targetSeverity = 'CRITICAL';
-        thresholdValue = check.critical;
-      } else if (check.value >= check.warning) {
-        targetSeverity = 'WARNING';
-        thresholdValue = check.warning;
-      }
+      const { targetSeverity, thresholdValue } = evaluateThresholdLevel(
+        check.value,
+        check.warning,
+        check.critical
+      );
 
       // Find any existing active alert for this server and metric
       const existingAlert = await Alert.findOne({
@@ -139,7 +164,7 @@ const evaluateMetrics = async (server, metricData) => {
         }
       } else {
         // Metric is below warning threshold: Auto-resolve if active alert exists
-        if (existingAlert && check.value < check.warning - 2) { // 2% hysteresis buffer
+        if (existingAlert && shouldAutoResolve(check.value, check.warning)) { // 2% hysteresis buffer
           existingAlert.status = 'RESOLVED';
           existingAlert.resolvedAt = new Date();
           existingAlert.resolvedBy = 'System (Auto-Recovery)';
@@ -175,12 +200,7 @@ const updateServerStatus = async (serverId) => {
       status: { $in: ['OPEN', 'ACKNOWLEDGED'] },
     });
 
-    let newStatus = 'online';
-    if (activeAlerts.some((a) => a.severity === 'CRITICAL')) {
-      newStatus = 'critical';
-    } else if (activeAlerts.some((a) => a.severity === 'WARNING')) {
-      newStatus = 'warning';
-    }
+    const newStatus = deriveServerStatusFromAlerts(activeAlerts);
 
     const server = await Server.findById(serverId);
     if (server && server.status !== newStatus) {
@@ -197,4 +217,8 @@ module.exports = {
   evaluateMetrics,
   updateServerStatus,
   getServerThresholds,
+  buildMetricChecks,
+  evaluateThresholdLevel,
+  shouldAutoResolve,
+  deriveServerStatusFromAlerts,
 };
