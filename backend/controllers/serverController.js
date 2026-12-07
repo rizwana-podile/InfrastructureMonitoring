@@ -2,7 +2,10 @@ const Server = require('../models/Server');
 const Metric = require('../models/Metric');
 const Alert = require('../models/Alert');
 const UptimeRecord = require('../models/UptimeRecord');
+const mongoose = require('mongoose');
 const { broadcastServerStatus } = require('../socket/socketHandler');
+
+const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // @desc    Get all servers with filtering and search
 // @route   GET /api/servers
@@ -12,14 +15,15 @@ exports.getServers = async (req, res, next) => {
     const { status, environment, serverType, search } = req.query;
     const query = {};
 
-    if (status) query.status = status;
-    if (environment) query.environment = environment;
-    if (serverType) query.serverType = serverType;
-    if (search) {
+    if (typeof status === 'string' && status) query.status = status;
+    if (typeof environment === 'string' && environment) query.environment = environment;
+    if (typeof serverType === 'string' && serverType) query.serverType = serverType;
+    if (typeof search === 'string' && search.trim()) {
+      const escaped = escapeRegex(search.trim().slice(0, 100));
       query.$or = [
-        { name: { $regex: search, $options: 'i' } },
-        { hostname: { $regex: search, $options: 'i' } },
-        { ipAddress: { $regex: search, $options: 'i' } },
+        { name: { $regex: escaped, $options: 'i' } },
+        { hostname: { $regex: escaped, $options: 'i' } },
+        { ipAddress: { $regex: escaped, $options: 'i' } },
       ];
     }
 
@@ -57,6 +61,9 @@ exports.getServers = async (req, res, next) => {
 // @access  Private (All roles)
 exports.getServerById = async (req, res, next) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Invalid server ID format' });
+    }
     const server = await Server.findById(req.params.id);
     if (!server) {
       return res.status(404).json({ success: false, message: 'Server not found' });
@@ -99,10 +106,25 @@ exports.createServer = async (req, res, next) => {
       tags,
     } = req.body;
 
-    if (!name || !hostname || !ipAddress) {
+    if (
+      typeof name !== 'string' ||
+      !name.trim() ||
+      typeof hostname !== 'string' ||
+      !hostname.trim() ||
+      typeof ipAddress !== 'string' ||
+      !ipAddress.trim()
+    ) {
       return res.status(400).json({
         success: false,
-        message: 'Please provide server name, hostname, and IP address',
+        message: 'Please provide non-empty server name, hostname, and IP address',
+      });
+    }
+
+    const parsedInterval = monitoringInterval !== undefined ? Number(monitoringInterval) : 10;
+    if (!Number.isFinite(parsedInterval) || parsedInterval < 5 || parsedInterval > 3600) {
+      return res.status(400).json({
+        success: false,
+        message: 'Monitoring interval must be between 5 and 3600 seconds',
       });
     }
 
@@ -126,7 +148,7 @@ exports.createServer = async (req, res, next) => {
       environment: environment || 'Production',
       location: location || 'US-East (N. Virginia)',
       owner: owner || req.user.name,
-      monitoringInterval: monitoringInterval || 10,
+      monitoringInterval: parsedInterval,
       tags: tags || ['core-infra'],
       status: 'online',
       lastHeartbeat: new Date(),
