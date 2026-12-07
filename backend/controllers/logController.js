@@ -1,5 +1,9 @@
 const Log = require('../models/Log');
 
+const ALLOWED_LEVELS = new Set(['INFO', 'WARNING', 'ERROR', 'CRITICAL']);
+const MAX_LOG_LIMIT = 500;
+const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 // @desc    Get logs with full-text search, filters, and pagination
 // @route   GET /api/logs
 // @access  Private
@@ -8,29 +12,45 @@ exports.getLogs = async (req, res, next) => {
     const { serverId, serviceName, level, search, limit = 100, page = 1, startDate, endDate } = req.query;
     const query = {};
 
-    if (serverId) query.serverId = serverId;
-    if (serviceName) query.serviceName = serviceName;
-    if (level && level !== 'ALL') query.level = level;
+    if (typeof serverId === 'string' && serverId) query.serverId = serverId;
+    if (typeof serviceName === 'string' && serviceName) query.serviceName = serviceName;
+    if (typeof level === 'string' && level !== 'ALL' && ALLOWED_LEVELS.has(level.toUpperCase())) {
+      query.level = level.toUpperCase();
+    }
 
     if (startDate || endDate) {
+      const parsedStart = startDate ? new Date(startDate) : null;
+      const parsedEnd = endDate ? new Date(endDate) : null;
+      if ((parsedStart && Number.isNaN(parsedStart.getTime())) || (parsedEnd && Number.isNaN(parsedEnd.getTime()))) {
+        return res.status(400).json({ success: false, message: 'Invalid startDate or endDate format' });
+      }
+      if (parsedStart && parsedEnd && parsedStart > parsedEnd) {
+        return res.status(400).json({ success: false, message: 'startDate must be on or before endDate' });
+      }
       query.timestamp = {};
-      if (startDate) query.timestamp.$gte = new Date(startDate);
-      if (endDate) query.timestamp.$lte = new Date(endDate);
+      if (parsedStart) query.timestamp.$gte = parsedStart;
+      if (parsedEnd) query.timestamp.$lte = parsedEnd;
     }
 
-    if (search) {
+    if (typeof search === 'string' && search.trim()) {
+      const escaped = escapeRegex(search.trim().slice(0, 100));
       query.$or = [
-        { message: { $regex: search, $options: 'i' } },
-        { serverName: { $regex: search, $options: 'i' } },
-        { serviceName: { $regex: search, $options: 'i' } },
+        { message: { $regex: escaped, $options: 'i' } },
+        { serverName: { $regex: escaped, $options: 'i' } },
+        { serviceName: { $regex: escaped, $options: 'i' } },
       ];
     }
+
+    const parsedPage = parseInt(page, 10);
+    const parsedLimit = parseInt(limit, 10);
+    const pageNum = Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : 1;
+    const limitNum = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, MAX_LOG_LIMIT) : 100;
 
     const total = await Log.countDocuments(query);
     const logs = await Log.find(query)
       .sort({ timestamp: -1 })
-      .skip((parseInt(page, 10) - 1) * parseInt(limit, 10))
-      .limit(parseInt(limit, 10));
+      .skip((pageNum - 1) * limitNum)
+      .limit(limitNum);
 
     // Calculate level distributions
     const infoCount = await Log.countDocuments({ level: 'INFO' });
@@ -41,8 +61,8 @@ exports.getLogs = async (req, res, next) => {
     res.status(200).json({
       success: true,
       total,
-      page: parseInt(page, 10),
-      totalPages: Math.ceil(total / parseInt(limit, 10)),
+      page: pageNum,
+      totalPages: Math.ceil(total / limitNum),
       counts: {
         info: infoCount,
         warning: warningCount,
@@ -63,17 +83,22 @@ exports.createLog = async (req, res, next) => {
   try {
     const { serverId, serverName, serviceName, level = 'INFO', message, source } = req.body;
 
-    if (!message) {
-      return res.status(400).json({ success: false, message: 'Log message required' });
+    if (typeof message !== 'string' || !message.trim()) {
+      return res.status(400).json({ success: false, message: 'Non-empty log message required' });
+    }
+
+    const normalizedLevel = typeof level === 'string' ? level.trim().toUpperCase() : '';
+    if (!ALLOWED_LEVELS.has(normalizedLevel)) {
+      return res.status(400).json({ success: false, message: 'Invalid log level' });
     }
 
     const log = await Log.create({
       serverId,
-      serverName: serverName || 'System',
-      serviceName: serviceName || 'app',
-      level,
-      message,
-      source: source || 'app',
+      serverName: typeof serverName === 'string' && serverName.trim() ? serverName.trim() : 'System',
+      serviceName: typeof serviceName === 'string' && serviceName.trim() ? serviceName.trim() : 'app',
+      level: normalizedLevel,
+      message: message.trim(),
+      source: typeof source === 'string' && source.trim() ? source.trim() : 'app',
       timestamp: new Date(),
     });
 
