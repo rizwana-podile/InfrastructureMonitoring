@@ -373,3 +373,14 @@ All tests execute against an isolated in-memory test database and pass with zero
 ## License
 
 This project is licensed under the MIT License.
+
+---
+
+## Unit Testing & Security Configuration
+
+Copy `backend/.env.example` to `backend/.env` and configure `JWT_SECRET` and `CORS_ORIGINS` before production deployment.
+
+```bash
+node --test backend/tests/unit/*.test.js
+node --test monitoring-agent/tests/*.test.js
+```
