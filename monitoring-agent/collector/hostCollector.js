@@ -34,27 +34,29 @@ const getCpuUsagePercent = () => {
 };
 
 const collectHostMetrics = (serverNameOverride) => {
-  const totalMem = os.totalmem();
-  const freeMem = os.freemem();
-  const usedMem = totalMem - freeMem;
-  const memUsagePercent = Math.round(((usedMem / totalMem) * 100) * 10) / 10;
+  const totalMem = Math.max(0, os.totalmem() || 0);
+  const freeMem = Math.min(totalMem, Math.max(0, os.freemem() || 0));
+  const usedMem = Math.max(0, totalMem - freeMem);
+  const memUsagePercent = totalMem > 0 ? Math.round((usedMem / totalMem) * 1000) / 10 : 0;
 
   // Assumed default disk calculation for host agent
   const totalDisk = 500 * 1024 * 1024 * 1024; // 500 GB
   const usedDisk = 210 * 1024 * 1024 * 1024;  // 210 GB
   const diskUsagePercent = Math.round(((usedDisk / totalDisk) * 100) * 10) / 10;
 
-  const loadAvg = os.loadavg();
-  const cpus = os.cpus();
+  const loadAvg = Array.isArray(os.loadavg()) ? os.loadavg() : [0, 0, 0];
+  const cpus = Array.isArray(os.cpus()) ? os.cpus() : [];
 
-  // Find primary network interface IP
-  const netInterfaces = os.networkInterfaces();
+  // Find primary non-internal IPv4 network interface
+  const netInterfaces = os.networkInterfaces() || {};
   let ipAddress = '127.0.0.1';
-  for (const name of Object.keys(netInterfaces)) {
-    for (const net of netInterfaces[name]) {
-      if (net.family === 'IPv4' && !net.internal) {
+  outer: for (const name of Object.keys(netInterfaces)) {
+    const entries = netInterfaces[name];
+    if (!Array.isArray(entries)) continue;
+    for (const net of entries) {
+      if (net && net.family === 'IPv4' && !net.internal && net.address) {
         ipAddress = net.address;
-        break;
+        break outer;
       }
     }
   }
@@ -67,10 +69,10 @@ const collectHostMetrics = (serverNameOverride) => {
     os: `${os.type()} ${os.release()} (${os.arch()})`,
     cpu: {
       usagePercent: getCpuUsagePercent(),
-      loadAvg1: Math.round(loadAvg[0] * 100) / 100,
-      loadAvg5: Math.round(loadAvg[1] * 100) / 100,
-      loadAvg15: Math.round(loadAvg[2] * 100) / 100,
-      cores: cpus.length,
+      loadAvg1: Math.round((loadAvg[0] || 0) * 100) / 100,
+      loadAvg5: Math.round((loadAvg[1] || 0) * 100) / 100,
+      loadAvg15: Math.round((loadAvg[2] || 0) * 100) / 100,
+      cores: cpus.length || 1,
     },
     memory: {
       totalBytes: totalMem,

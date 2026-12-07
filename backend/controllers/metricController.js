@@ -1,12 +1,25 @@
 const Metric = require('../models/Metric');
 const Server = require('../models/Server');
+const mongoose = require('mongoose');
 const { ingestMetricData } = require('../monitoring/metricCollector');
+
+const TIME_RANGE_MS = {
+  '1h': 1 * 60 * 60 * 1000,
+  '6h': 6 * 60 * 60 * 1000,
+  '24h': 24 * 60 * 60 * 1000,
+  '7d': 7 * 24 * 60 * 60 * 1000,
+  '30d': 30 * 24 * 60 * 60 * 1000,
+};
+const MAX_METRIC_LIMIT = 1000;
 
 // @desc    Ingest real-time metric from agent or collector
 // @route   POST /api/metrics
 // @access  Public (or API Key / Private)
 exports.ingestMetric = async (req, res, next) => {
   try {
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+      return res.status(400).json({ success: false, message: 'Metric payload must be an object' });
+    }
     const metric = await ingestMetricData(req.body);
     res.status(201).json({
       success: true,
@@ -27,23 +40,24 @@ exports.getMetrics = async (req, res, next) => {
 
     const query = {};
     if (serverId) {
+      if (typeof serverId !== 'string' || !mongoose.Types.ObjectId.isValid(serverId)) {
+        return res.status(400).json({ success: false, message: 'Invalid server ID format' });
+      }
       query.serverId = serverId;
     }
 
-    const now = Date.now();
-    let durationMs = 60 * 60 * 1000; // 1 hour default
+    if (!Object.prototype.hasOwnProperty.call(TIME_RANGE_MS, timeRange)) {
+      return res.status(400).json({ success: false, message: 'Unsupported timeRange parameter' });
+    }
 
-    if (timeRange === '1h') durationMs = 1 * 60 * 60 * 1000;
-    else if (timeRange === '6h') durationMs = 6 * 60 * 60 * 1000;
-    else if (timeRange === '24h') durationMs = 24 * 60 * 60 * 1000;
-    else if (timeRange === '7d') durationMs = 7 * 24 * 60 * 60 * 1000;
-    else if (timeRange === '30d') durationMs = 30 * 24 * 60 * 60 * 1000;
+    const parsedLimit = parseInt(limit, 10);
+    const limitNum = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, MAX_METRIC_LIMIT) : 100;
 
-    query.timestamp = { $gte: new Date(now - durationMs) };
+    query.timestamp = { $gte: new Date(Date.now() - TIME_RANGE_MS[timeRange]) };
 
     const metrics = await Metric.find(query)
       .sort({ timestamp: 1 })
-      .limit(parseInt(limit, 10));
+      .limit(limitNum);
 
     res.status(200).json({
       success: true,
@@ -64,6 +78,9 @@ exports.getLatestMetrics = async (req, res, next) => {
     const { serverId } = req.query;
 
     if (serverId) {
+      if (typeof serverId !== 'string' || !mongoose.Types.ObjectId.isValid(serverId)) {
+        return res.status(400).json({ success: false, message: 'Invalid server ID format' });
+      }
       const metric = await Metric.findOne({ serverId }).sort({ timestamp: -1 });
       return res.status(200).json({ success: true, data: metric });
     }
