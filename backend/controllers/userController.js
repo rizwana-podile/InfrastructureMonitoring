@@ -1,4 +1,7 @@
 const User = require('../models/User');
+const mongoose = require('mongoose');
+
+const ALLOWED_ROLES = new Set(['admin', 'devops', 'viewer']);
 
 // @desc    Get all users
 // @route   GET /api/users
@@ -19,21 +22,36 @@ exports.createUser = async (req, res, next) => {
   try {
     const { name, email, password, role = 'devops', title } = req.body;
 
-    if (!name || !email || !password) {
-      return res.status(400).json({ success: false, message: 'Please provide name, email, and password' });
+    if (
+      typeof name !== 'string' ||
+      !name.trim() ||
+      typeof email !== 'string' ||
+      !email.trim() ||
+      typeof password !== 'string' ||
+      password.length < 6
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please provide valid name, email, and password (min 6 chars)',
+      });
     }
 
-    const existing = await User.findOne({ email: email.toLowerCase() });
+    if (!ALLOWED_ROLES.has(role)) {
+      return res.status(400).json({ success: false, message: 'Invalid user role' });
+    }
+
+    const normalizedEmail = email.trim().toLowerCase();
+    const existing = await User.findOne({ email: normalizedEmail });
     if (existing) {
       return res.status(400).json({ success: false, message: 'User with this email already exists' });
     }
 
     const user = await User.create({
-      name,
-      email: email.toLowerCase(),
+      name: name.trim(),
+      email: normalizedEmail,
       password,
       role,
-      title: title || 'DevOps Engineer',
+      title: typeof title === 'string' && title.trim() ? title.trim() : 'DevOps Engineer',
     });
 
     res.status(201).json({
@@ -57,6 +75,10 @@ exports.createUser = async (req, res, next) => {
 // @access  Private (Admin only)
 exports.updateUser = async (req, res, next) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Invalid user ID format' });
+    }
+
     const { role, isActive, title, name } = req.body;
     const user = await User.findById(req.params.id);
 
@@ -69,10 +91,23 @@ exports.updateUser = async (req, res, next) => {
       return res.status(400).json({ success: false, message: 'You cannot deactivate your own account' });
     }
 
-    if (role) user.role = role;
-    if (isActive !== undefined) user.isActive = isActive;
-    if (title) user.title = title;
-    if (name) user.name = name;
+    if (role !== undefined) {
+      if (!ALLOWED_ROLES.has(role)) {
+        return res.status(400).json({ success: false, message: 'Invalid user role' });
+      }
+      if (user._id.toString() === req.user._id.toString() && role !== user.role) {
+        return res.status(400).json({ success: false, message: 'You cannot change your own role' });
+      }
+      user.role = role;
+    }
+    if (isActive !== undefined) {
+      if (typeof isActive !== 'boolean') {
+        return res.status(400).json({ success: false, message: 'isActive must be a boolean' });
+      }
+      user.isActive = isActive;
+    }
+    if (typeof title === 'string' && title.trim()) user.title = title.trim();
+    if (typeof name === 'string' && name.trim()) user.name = name.trim();
 
     await user.save();
 
@@ -98,6 +133,10 @@ exports.updateUser = async (req, res, next) => {
 // @access  Private (Admin only)
 exports.deleteUser = async (req, res, next) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Invalid user ID format' });
+    }
+
     const user = await User.findById(req.params.id);
     if (!user) {
       return res.status(404).json({ success: false, message: 'User not found' });
