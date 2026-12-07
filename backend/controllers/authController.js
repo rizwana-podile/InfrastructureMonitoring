@@ -22,9 +22,16 @@ exports.register = async (req, res, next) => {
       });
     }
 
-    // First user can be admin, others default to devops unless specified
+    // First user can bootstrap as admin; subsequent public registrations cannot self-assign admin
     const count = await User.countDocuments();
-    const assignedRole = count === 0 ? 'admin' : role || 'devops';
+    if (count > 0 && role === 'admin') {
+      return res.status(403).json({
+        success: false,
+        message: 'Administrator accounts cannot be self-assigned via public registration',
+      });
+    }
+    const allowedPublicRoles = new Set(['devops', 'viewer']);
+    const assignedRole = count === 0 ? 'admin' : (allowedPublicRoles.has(role) ? role : 'devops');
 
     const user = await User.create({
       name,
