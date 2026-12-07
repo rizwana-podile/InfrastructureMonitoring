@@ -7,9 +7,15 @@
   "scripts": {
     "start": "node agent.js",
     "simulate": "node agent.js --simulate",
-    "host": "node agent.js --host"
+    "host": "node agent.js --host",
+    "test": "node --test tests/*.test.js"
   },
-  "keywords": ["metrics", "agent", "collector", "infrawatch"],
+  "keywords": [
+    "metrics",
+    "agent",
+    "collector",
+    "infrawatch"
+  ],
   "author": "InfraWatch",
   "license": "MIT"
 }
