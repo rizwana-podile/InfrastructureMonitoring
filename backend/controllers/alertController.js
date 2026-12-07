@@ -1,6 +1,10 @@
 const Alert = require('../models/Alert');
+const mongoose = require('mongoose');
 const { updateServerStatus } = require('../alerts/alertEngine');
 const { broadcastAlert } = require('../socket/socketHandler');
+
+const MAX_ALERT_LIMIT = 500;
+const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // @desc    Get all alerts with filtering and sorting
 // @route   GET /api/alerts
@@ -10,27 +14,34 @@ exports.getAlerts = async (req, res, next) => {
     const { status, severity, serverId, search, limit = 100 } = req.query;
     const query = {};
 
-    if (status && status !== 'ALL') {
+    if (typeof status === 'string' && status && status !== 'ALL') {
       query.status = status;
     }
-    if (severity && severity !== 'ALL') {
+    if (typeof severity === 'string' && severity && severity !== 'ALL') {
       query.severity = severity;
     }
     if (serverId) {
+      if (typeof serverId !== 'string' || !mongoose.Types.ObjectId.isValid(serverId)) {
+        return res.status(400).json({ success: false, message: 'Invalid server ID format' });
+      }
       query.serverId = serverId;
     }
-    if (search) {
+    if (typeof search === 'string' && search.trim()) {
+      const escaped = escapeRegex(search.trim().slice(0, 100));
       query.$or = [
-        { alertId: { $regex: search, $options: 'i' } },
-        { serverName: { $regex: search, $options: 'i' } },
-        { message: { $regex: search, $options: 'i' } },
-        { metric: { $regex: search, $options: 'i' } },
+        { alertId: { $regex: escaped, $options: 'i' } },
+        { serverName: { $regex: escaped, $options: 'i' } },
+        { message: { $regex: escaped, $options: 'i' } },
+        { metric: { $regex: escaped, $options: 'i' } },
       ];
     }
 
+    const parsedLimit = parseInt(limit, 10);
+    const limitNum = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, MAX_ALERT_LIMIT) : 100;
+
     const alerts = await Alert.find(query)
       .sort({ createdAt: -1 })
-      .limit(parseInt(limit, 10));
+      .limit(limitNum);
 
     // Calculate quick counts
     const totalCount = await Alert.countDocuments();
@@ -68,6 +79,9 @@ exports.getAlerts = async (req, res, next) => {
 // @access  Private
 exports.getAlertById = async (req, res, next) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Invalid alert ID format' });
+    }
     const alert = await Alert.findById(req.params.id);
     if (!alert) {
       return res.status(404).json({ success: false, message: 'Alert not found' });
@@ -83,6 +97,9 @@ exports.getAlertById = async (req, res, next) => {
 // @access  Private (Admin & DevOps)
 exports.acknowledgeAlert = async (req, res, next) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Invalid alert ID format' });
+    }
     const alert = await Alert.findById(req.params.id);
     if (!alert) {
       return res.status(404).json({ success: false, message: 'Alert not found' });
@@ -102,11 +119,11 @@ exports.acknowledgeAlert = async (req, res, next) => {
       timestamp: new Date(),
     };
 
-    if (req.body.note) {
+    if (typeof req.body.note === 'string' && req.body.note.trim()) {
       alert.notes.push({
         userId: req.user._id,
         userName: req.user.name,
-        note: req.body.note,
+        note: req.body.note.trim().slice(0, 500),
         timestamp: new Date(),
       });
     }
