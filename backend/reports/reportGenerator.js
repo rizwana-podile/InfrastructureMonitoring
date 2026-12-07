@@ -3,10 +3,72 @@ const Metric = require('../models/Metric');
 const Alert = require('../models/Alert');
 const Incident = require('../models/Incident');
 
+const DEFAULT_REPORT_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+const createHttpError = (message, statusCode) => {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  return err;
+};
+
+// Parse and validate optional report start/end date range
+const parseDateRange = (startDate, endDate, defaultWindowMs = DEFAULT_REPORT_WINDOW_MS) => {
+  const end = endDate ? new Date(endDate) : new Date();
+  if (Number.isNaN(end.getTime())) {
+    throw createHttpError('Invalid endDate format', 400);
+  }
+
+  const start = startDate ? new Date(startDate) : new Date(end.getTime() - defaultWindowMs);
+  if (Number.isNaN(start.getTime())) {
+    throw createHttpError('Invalid startDate format', 400);
+  }
+
+  if (start > end) {
+    throw createHttpError('startDate must be before or equal to endDate', 400);
+  }
+
+  return { start, end };
+};
+
+const roundMetric = (value, decimals = 1) => {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 0;
+  const factor = 10 ** decimals;
+  return Math.round(value * factor) / factor;
+};
+
+const normalizeFleetMetricStats = (metricStats = []) => {
+  const row = metricStats[0] || {};
+  return {
+    avgCpu: roundMetric(row.avgCpu ?? 0, 1),
+    maxCpu: roundMetric(row.maxCpu ?? 0, 1),
+    avgMemory: roundMetric(row.avgMemory ?? 0, 1),
+    maxMemory: roundMetric(row.maxMemory ?? 0, 1),
+    avgDisk: roundMetric(row.avgDisk ?? 0, 1),
+  };
+};
+
+const normalizeServerMetricStats = (metricStats = []) => {
+  const row = metricStats[0] || {};
+  return {
+    avgCpu: roundMetric(row.avgCpu ?? 0, 1),
+    minCpu: roundMetric(row.minCpu ?? 0, 1),
+    maxCpu: roundMetric(row.maxCpu ?? 0, 1),
+    avgMemory: roundMetric(row.avgMemory ?? 0, 1),
+    maxMemory: roundMetric(row.maxMemory ?? 0, 1),
+    avgDisk: roundMetric(row.avgDisk ?? 0, 1),
+    totalMetricSamples: row.samplesCount ?? 0,
+  };
+};
+
+const calculateAverageAvailability = (servers = []) => {
+  if (!Array.isArray(servers) || servers.length === 0) return 0;
+  const total = servers.reduce((acc, s) => acc + (s.availabilityPercent ?? 99.9), 0);
+  return roundMetric(total / servers.length, 2);
+};
+
 // Generate aggregated Infrastructure Fleet Report
 const generateFleetReport = async (startDate, endDate) => {
-  const start = startDate ? new Date(startDate) : new Date(Date.now() - 24 * 60 * 60 * 1000);
-  const end = endDate ? new Date(endDate) : new Date();
+  const { start, end } = parseDateRange(startDate, endDate);
 
   const servers = await Server.find();
   const totalServers = servers.length;
@@ -30,13 +92,7 @@ const generateFleetReport = async (startDate, endDate) => {
     },
   ]);
 
-  const stats = metricStats[0] || {
-    avgCpu: 42.5,
-    maxCpu: 88.0,
-    avgMemory: 56.2,
-    maxMemory: 79.4,
-    avgDisk: 61.8,
-  };
+  const normalizedStats = normalizeFleetMetricStats(metricStats);
 
   // Alerts in period
   const totalAlerts = await Alert.countDocuments({ createdAt: { $gte: start, $lte: end } });
@@ -60,8 +116,7 @@ const generateFleetReport = async (startDate, endDate) => {
     status: { $ne: 'Resolved' },
   });
 
-  const avgAvailability =
-    servers.reduce((acc, s) => acc + (s.availabilityPercent || 99.9), 0) / (totalServers || 1);
+  const averageAvailability = calculateAverageAvailability(servers);
 
   return {
     reportType: 'Fleet Overview',
@@ -72,12 +127,8 @@ const generateFleetReport = async (startDate, endDate) => {
       warningServers,
       criticalServers,
       offlineServers,
-      averageAvailability: Math.round(avgAvailability * 100) / 100,
-      avgCpu: Math.round(stats.avgCpu * 10) / 10,
-      maxCpu: Math.round(stats.maxCpu * 10) / 10,
-      avgMemory: Math.round(stats.avgMemory * 10) / 10,
-      maxMemory: Math.round(stats.maxMemory * 10) / 10,
-      avgDisk: Math.round(stats.avgDisk * 10) / 10,
+      averageAvailability,
+      ...normalizedStats,
       totalAlerts,
       criticalAlerts,
       warningAlerts,
@@ -101,11 +152,10 @@ const generateFleetReport = async (startDate, endDate) => {
 
 // Generate detailed report for a specific server
 const generateServerReport = async (serverId, startDate, endDate) => {
-  const start = startDate ? new Date(startDate) : new Date(Date.now() - 24 * 60 * 60 * 1000);
-  const end = endDate ? new Date(endDate) : new Date();
+  const { start, end } = parseDateRange(startDate, endDate);
 
   const server = await Server.findById(serverId);
-  if (!server) throw new Error('Server not found');
+  if (!server) throw createHttpError('Server not found', 404);
 
   const metricStats = await Metric.aggregate([
     { $match: { serverId: server._id, timestamp: { $gte: start, $lte: end } } },
@@ -123,15 +173,7 @@ const generateServerReport = async (serverId, startDate, endDate) => {
     },
   ]);
 
-  const stats = metricStats[0] || {
-    avgCpu: 45.0,
-    minCpu: 15.0,
-    maxCpu: 85.0,
-    avgMemory: 55.0,
-    maxMemory: 78.0,
-    avgDisk: 62.0,
-    samplesCount: 0,
-  };
+  const metrics = normalizeServerMetricStats(metricStats);
 
   const alerts = await Alert.find({
     serverId: server._id,
@@ -160,15 +202,7 @@ const generateServerReport = async (serverId, startDate, endDate) => {
       lastHeartbeat: server.lastHeartbeat,
     },
     timeRange: { start, end },
-    metrics: {
-      avgCpu: Math.round(stats.avgCpu * 10) / 10,
-      minCpu: Math.round(stats.minCpu * 10) / 10,
-      maxCpu: Math.round(stats.maxCpu * 10) / 10,
-      avgMemory: Math.round(stats.avgMemory * 10) / 10,
-      maxMemory: Math.round(stats.maxMemory * 10) / 10,
-      avgDisk: Math.round(stats.avgDisk * 10) / 10,
-      totalMetricSamples: stats.samplesCount,
-    },
+    metrics,
     alerts: {
       total: alerts.length,
       critical: alerts.filter((a) => a.severity === 'CRITICAL').length,
@@ -186,4 +220,9 @@ const generateServerReport = async (serverId, startDate, endDate) => {
 module.exports = {
   generateFleetReport,
   generateServerReport,
+  parseDateRange,
+  roundMetric,
+  normalizeFleetMetricStats,
+  normalizeServerMetricStats,
+  calculateAverageAvailability,
 };
