@@ -12,6 +12,7 @@ dotenv.config();
 const { connectDB, disconnectDB } = require('./config/db');
 const { initSocket } = require('./socket/socketHandler');
 const errorHandler = require('./middleware/errorHandler');
+const { securityHeaders, getAllowedOrigins, buildCorsOptions } = require('./middleware/securityHeaders');
 const seedData = require('./utils/seedData');
 const User = require('./models/User');
 const { startSimulator } = require('./monitoring/simulatorEngine');
@@ -37,7 +38,7 @@ const server = http.createServer(app);
 // Initialize Socket.IO with CORS
 const io = new SocketIOServer(server, {
   cors: {
-    origin: '*',
+    origin: getAllowedOrigins(),
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
   },
 });
@@ -45,8 +46,9 @@ const io = new SocketIOServer(server, {
 initSocket(io);
 
 // Middleware
-app.use(express.json());
-app.use(cors());
+app.use(securityHeaders);
+app.use(express.json({ limit: '1mb' }));
+app.use(cors(buildCorsOptions()));
 
 if (process.env.NODE_ENV === 'development') {
   app.use(morgan('dev'));
@@ -71,6 +73,9 @@ app.get('/api/health', (req, res) => {
 
 // Demo users / evaluation credentials endpoint
 app.get('/api/demo-users', (req, res) => {
+  if (process.env.NODE_ENV === 'production') {
+    return res.status(403).json({ success: false, message: 'Demo users are disabled in production' });
+  }
   res.status(200).json({
     success: true,
     platform: 'InfraWatch Observability Platform',
@@ -114,6 +119,9 @@ app.use('/api/simulator', simulatorRoutes);
 
 // Reseed route for development/testing
 app.post('/api/reseed', async (req, res, next) => {
+  if (process.env.NODE_ENV === 'production') {
+    return res.status(403).json({ success: false, message: 'Database reseed is disabled in production' });
+  }
   try {
     await seedData(false);
     res.status(200).json({ success: true, message: 'Database successfully reseeded with fresh telemetry.' });
