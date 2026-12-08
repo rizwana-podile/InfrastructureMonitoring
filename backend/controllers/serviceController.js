@@ -1,6 +1,36 @@
+const mongoose = require('mongoose');
 const Service = require('../models/Service');
 const Server = require('../models/Server');
 const { broadcastServiceStatus } = require('../socket/socketHandler');
+
+const ALLOWED_CHECK_TYPES = new Set(['TCP_PORT', 'HTTP', 'HTTPS', 'PING']);
+
+function validateServiceInput(body = {}) {
+  const name = typeof body.name === 'string' ? body.name.trim() : '';
+  if (!name) return { error: 'Service name is required' };
+  if (!body.serverId || !mongoose.Types.ObjectId.isValid(body.serverId)) {
+    return { error: 'Valid serverId ObjectId is required' };
+  }
+  const port = Number(body.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    return { error: 'Port must be an integer between 1 and 65535' };
+  }
+  const checkType = body.checkType ? String(body.checkType).trim().toUpperCase() : 'TCP_PORT';
+  if (!ALLOWED_CHECK_TYPES.has(checkType)) {
+    return { error: `Invalid checkType. Allowed: ${Array.from(ALLOWED_CHECK_TYPES).join(', ')}` };
+  }
+  return {
+    error: null,
+    data: {
+      name: name.slice(0, 120),
+      serverId: body.serverId,
+      port,
+      serviceType: typeof body.serviceType === 'string' && body.serviceType.trim() ? body.serviceType.trim() : 'Web Server',
+      checkType,
+      endpoint: typeof body.endpoint === 'string' ? body.endpoint.trim().slice(0, 300) : '',
+    }
+  };
+}
 
 // @desc    Get all monitored services
 // @route   GET /api/services
@@ -10,7 +40,12 @@ exports.getServices = async (req, res, next) => {
     const { serverId, status } = req.query;
     const query = {};
 
-    if (serverId) query.serverId = serverId;
+    if (serverId) {
+      if (!mongoose.Types.ObjectId.isValid(serverId)) {
+        return res.status(400).json({ success: false, message: 'Invalid serverId format' });
+      }
+      query.serverId = serverId;
+    }
     if (status && status !== 'ALL') query.status = status;
 
     const services = await Service.find(query).sort({ name: 1 });
@@ -35,7 +70,11 @@ exports.getServices = async (req, res, next) => {
 // @access  Private (Admin & DevOps)
 exports.createService = async (req, res, next) => {
   try {
-    const { name, serverId, port, serviceType, checkType, endpoint } = req.body;
+    const validated = validateServiceInput(req.body);
+    if (validated.error) {
+      return res.status(400).json({ success: false, message: validated.error });
+    }
+    const { name, serverId, port, serviceType, checkType, endpoint } = validated.data;
 
     const server = await Server.findById(serverId);
     if (!server) {
@@ -47,9 +86,9 @@ exports.createService = async (req, res, next) => {
       serverId: server._id,
       serverName: server.name,
       port,
-      serviceType: serviceType || 'Web Server',
-      checkType: checkType || 'TCP_PORT',
-      endpoint: endpoint || '',
+      serviceType,
+      checkType,
+      endpoint,
       status: 'RUNNING',
       responseTimeMs: Math.floor(10 + Math.random() * 25),
       lastChecked: new Date(),
@@ -70,6 +109,9 @@ exports.createService = async (req, res, next) => {
 // @access  Private
 exports.checkServiceHealth = async (req, res, next) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Invalid service ID format' });
+    }
     const service = await Service.findById(req.params.id);
     if (!service) {
       return res.status(404).json({ success: false, message: 'Service not found' });
@@ -99,6 +141,9 @@ exports.checkServiceHealth = async (req, res, next) => {
 // @access  Private (Admin only)
 exports.deleteService = async (req, res, next) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Invalid service ID format' });
+    }
     const service = await Service.findById(req.params.id);
     if (!service) {
       return res.status(404).json({ success: false, message: 'Service not found' });
@@ -114,3 +159,5 @@ exports.deleteService = async (req, res, next) => {
     next(error);
   }
 };
+
+exports._helpers = { validateServiceInput, ALLOWED_CHECK_TYPES };
