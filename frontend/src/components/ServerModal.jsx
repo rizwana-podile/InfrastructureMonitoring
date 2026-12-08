@@ -47,19 +47,48 @@ const ServerModal = ({ isOpen, onClose, onSave, serverToEdit }) => {
     setError('');
   }, [serverToEdit, isOpen]);
 
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    const interval = Number(formData.monitoringInterval);
+    if (!Number.isInteger(interval) || interval < 1 || interval > 3600) {
+      setError('Monitoring interval must be an integer between 1 and 3600 seconds.');
+      return;
+    }
+
+    const sanitizedPayload = {
+      ...formData,
+      name: formData.name.trim(),
+      hostname: formData.hostname.trim(),
+      ipAddress: formData.ipAddress.trim(),
+      owner: formData.owner.trim(),
+      monitoringInterval: interval,
+    };
+
+    if (!sanitizedPayload.name) {
+      setError('Server name is required.');
+      return;
+    }
+
     setLoading(true);
     setError('');
 
     try {
       if (serverToEdit) {
-        const res = await api.put(`/servers/${serverToEdit._id}`, formData);
+        const res = await api.put(`/servers/${serverToEdit._id}`, sanitizedPayload);
         onSave(res.data.data);
       } else {
-        const res = await api.post('/servers', formData);
+        const res = await api.post('/servers', sanitizedPayload);
         onSave(res.data.data);
       }
       onClose();
@@ -71,15 +100,24 @@ const ServerModal = ({ isOpen, onClose, onSave, serverToEdit }) => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-fade-in">
-      <div className="w-full max-w-lg rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl p-6 relative">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="server-modal-title"
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-fade-in"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-lg rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl p-6 relative"
+      >
         <div className="flex items-center justify-between pb-4 border-b border-slate-200 dark:border-slate-800">
           <div className="flex items-center gap-3">
             <div className="p-2 rounded-xl bg-cyan-500/10 text-cyan-500 border border-cyan-500/20">
-              <Server className="w-5 h-5" />
+              <Server className="w-5 h-5" aria-hidden="true" />
             </div>
             <div>
-              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+              <h3 id="server-modal-title" className="text-base font-bold text-slate-900 dark:text-white">
                 {serverToEdit ? 'Edit Monitored Server' : 'Register New Server'}
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -88,10 +126,12 @@ const ServerModal = ({ isOpen, onClose, onSave, serverToEdit }) => {
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-white"
+            aria-label="Close server modal"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-white focus:outline-none focus:ring-2 focus:ring-cyan-500"
           >
-            <X className="w-5 h-5" />
+            <X className="w-5 h-5" aria-hidden="true" />
           </button>
         </div>
 
