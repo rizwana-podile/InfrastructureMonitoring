@@ -1,14 +1,21 @@
+const mongoose = require('mongoose');
 const Notification = require('../models/Notification');
+
+function parseNotificationLimit(rawLimit) {
+  const n = Number.parseInt(rawLimit, 10);
+  if (!Number.isFinite(n) || n <= 0) return 50;
+  return Math.min(n, 200);
+}
 
 // @desc    Get all notifications
 // @route   GET /api/notifications
 // @access  Private
 exports.getNotifications = async (req, res, next) => {
   try {
-    const { limit = 50 } = req.query;
+    const limit = parseNotificationLimit(req.query.limit);
     const notifications = await Notification.find()
       .sort({ createdAt: -1 })
-      .limit(parseInt(limit, 10));
+      .limit(limit);
 
     const unreadCount = await Notification.countDocuments({ isRead: false });
 
@@ -28,6 +35,9 @@ exports.getNotifications = async (req, res, next) => {
 // @access  Private
 exports.markAsRead = async (req, res, next) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Invalid notification ID format' });
+    }
     const notification = await Notification.findById(req.params.id);
     if (!notification) {
       return res.status(404).json({ success: false, message: 'Notification not found' });
@@ -80,3 +90,5 @@ exports.clearAllNotifications = async (req, res, next) => {
     next(error);
   }
 };
+
+exports._helpers = { parseNotificationLimit };
