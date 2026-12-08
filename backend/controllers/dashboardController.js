@@ -4,21 +4,40 @@ const Alert = require('../models/Alert');
 const Incident = require('../models/Incident');
 const Service = require('../models/Service');
 
+const TIME_RANGE_MS = {
+  '1h': 1 * 60 * 60 * 1000,
+  '6h': 6 * 60 * 60 * 1000,
+  '24h': 24 * 60 * 60 * 1000,
+  '7d': 7 * 24 * 60 * 60 * 1000,
+  '30d': 30 * 24 * 60 * 60 * 1000,
+};
+
+function parseTimeRange(raw = '24h') {
+  const key = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (!Object.prototype.hasOwnProperty.call(TIME_RANGE_MS, key)) {
+    return { error: `Invalid timeRange. Allowed: ${Object.keys(TIME_RANGE_MS).join(', ')}` };
+  }
+  return { durationMs: TIME_RANGE_MS[key], error: null };
+}
+
+function roundMetric(val) {
+  const n = Number(val);
+  return Number.isFinite(n) ? Math.round(n * 10) / 10 : 0;
+}
+
 // @desc    Dashboard 1 – Executive Infrastructure Overview
 // @route   GET /api/dashboard/overview
 // @access  Private
 exports.getExecutiveOverview = async (req, res, next) => {
   try {
     const { timeRange = '24h' } = req.query;
+    const parsedRange = parseTimeRange(timeRange);
+    if (parsedRange.error) {
+      return res.status(400).json({ success: false, message: parsedRange.error });
+    }
 
     const now = Date.now();
-    let durationMs = 24 * 60 * 60 * 1000;
-    if (timeRange === '1h') durationMs = 1 * 60 * 60 * 1000;
-    else if (timeRange === '6h') durationMs = 6 * 60 * 60 * 1000;
-    else if (timeRange === '24h') durationMs = 24 * 60 * 60 * 1000;
-    else if (timeRange === '7d') durationMs = 7 * 24 * 60 * 60 * 1000;
-    else if (timeRange === '30d') durationMs = 30 * 24 * 60 * 60 * 1000;
-
+    const durationMs = parsedRange.durationMs;
     const startTime = new Date(now - durationMs);
 
     // Fetch servers and service statuses
@@ -94,11 +113,11 @@ exports.getExecutiveOverview = async (req, res, next) => {
 
     const formattedTrend = timeTrend.map((t) => ({
       timestamp: t._id,
-      cpu: Math.round(t.avgCpu * 10) / 10,
-      memory: Math.round(t.avgMemory * 10) / 10,
-      disk: Math.round(t.avgDisk * 10) / 10,
-      networkInMbps: Math.round((t.inboundTraffic * 8) / 100000) / 10,
-      networkOutMbps: Math.round((t.outboundTraffic * 8) / 100000) / 10,
+      cpu: roundMetric(t.avgCpu),
+      memory: roundMetric(t.avgMemory),
+      disk: roundMetric(t.avgDisk),
+      networkInMbps: roundMetric((Number(t.inboundTraffic) || 0) * 8 / 1000000),
+      networkOutMbps: roundMetric((Number(t.outboundTraffic) || 0) * 8 / 1000000),
     }));
 
     // Server Health Grid status cards
@@ -318,3 +337,5 @@ exports.getAlertsIncidentsSummary = async (req, res, next) => {
     next(error);
   }
 };
+
+exports._helpers = { parseTimeRange, roundMetric, TIME_RANGE_MS };
