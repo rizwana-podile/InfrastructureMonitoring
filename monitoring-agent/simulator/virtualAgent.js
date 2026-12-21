@@ -1,5 +1,8 @@
+const round2 = (n) => Math.round(n * 100) / 100;
+
 const generateVirtualServerMetric = (serverName, options = {}) => {
-  const isSpike = options.isSpike || false;
+  const safeName = (typeof serverName === 'string' && serverName.trim()) ? serverName.trim() : 'VIRTUAL-NODE-01';
+  const isSpike = Boolean(options && options.isSpike);
   let cpu = isSpike ? 94.2 + Math.random() * 4 : 28 + Math.random() * 30;
   let mem = isSpike ? 88.5 + Math.random() * 5 : 45 + Math.random() * 25;
   let disk = 55 + Math.random() * 10;
@@ -14,28 +17,18 @@ const generateVirtualServerMetric = (serverName, options = {}) => {
   const usedDisk = Math.floor((totalDisk * disk) / 100);
 
   return {
-    serverName,
-    hostname: `${serverName.toLowerCase()}.internal.infrawatch.io`,
+    serverName: safeName,
+    hostname: `${safeName.toLowerCase().replace(/[^a-z0-9-]+/g, '-')}.internal.infrawatch.io`,
     timestamp: new Date().toISOString(),
     cpu: {
       usagePercent: cpu,
-      loadAvg1: (cpu / 100) * 8,
-      loadAvg5: (cpu / 100) * 8 * 0.9,
-      loadAvg15: (cpu / 100) * 8 * 0.8,
+      loadAvg1: round2((cpu / 100) * 8),
+      loadAvg5: round2((cpu / 100) * 8 * 0.9),
+      loadAvg15: round2((cpu / 100) * 8 * 0.8),
       cores: 8,
     },
-    memory: {
-      totalBytes: totalMem,
-      usedBytes: usedMem,
-      freeBytes: totalMem - usedMem,
-      usagePercent: mem,
-    },
-    disk: {
-      totalBytes: totalDisk,
-      usedBytes: usedDisk,
-      freeBytes: totalDisk - usedDisk,
-      usagePercent: disk,
-    },
+    memory: { totalBytes: totalMem, usedBytes: usedMem, freeBytes: totalMem - usedMem, usagePercent: mem },
+    disk: { totalBytes: totalDisk, usedBytes: usedDisk, freeBytes: totalDisk - usedDisk, usagePercent: disk },
     network: {
       inboundBytesPerSec: Math.floor(500000 + Math.random() * 4000000),
       outboundBytesPerSec: Math.floor(300000 + Math.random() * 3000000),
@@ -44,14 +37,8 @@ const generateVirtualServerMetric = (serverName, options = {}) => {
       totalInboundMB: 250,
       totalOutboundMB: 180,
     },
-    system: {
-      uptimeSeconds: 150000,
-      processCount: 138,
-      threadCount: 490,
-    },
+    system: { uptimeSeconds: 150000, processCount: 138, threadCount: 490 },
   };
 };
 
-module.exports = {
-  generateVirtualServerMetric,
-};
+module.exports = { generateVirtualServerMetric };
