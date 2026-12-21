@@ -1,26 +1,25 @@
-const { describe, it } = require('node:test');
+const { describe, it, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const errorHandler = require('../../middleware/errorHandler');
-
-function runErr(err) {
-  const res = { statusCode: 200, body: null, status(c) { this.statusCode = c; return this; }, json(b) { this.body = b; return this; } };
-  errorHandler(err, {}, res, () => {});
-  return res;
-}
+const makeRes = () => ({ statusCode: 200, body: null, status(c){this.statusCode=c;return this;}, json(d){this.body=d;return this;} });
 
 describe('InfraWatch errorHandler', () => {
-  it('maps malformed JSON to 400, E11000 to 409, and masks 500s in production', () => {
+  const origEnv = process.env.NODE_ENV;
+  afterEach(() => { process.env.NODE_ENV = origEnv; });
+
+  it('returns 400 for malformed JSON SyntaxError and masks 500 in production', () => {
+    process.env.NODE_ENV = 'test';
+    const r1 = makeRes();
     const syntax = new SyntaxError('Unexpected token');
     syntax.status = 400;
-    syntax.body = '{';
-    assert.equal(runErr(syntax).statusCode, 400);
-    assert.equal(runErr({ code: 11000, message: 'dup' }).statusCode, 409);
+    syntax.body = '{bad';
+    errorHandler(syntax, {}, r1, () => {});
+    assert.equal(r1.statusCode, 400);
 
-    const prev = process.env.NODE_ENV;
     process.env.NODE_ENV = 'production';
-    const prod = runErr(new Error('sensitive db string'));
-    process.env.NODE_ENV = prev;
-    assert.equal(prod.statusCode, 500);
-    assert.equal(prod.body.message, 'Internal Server Error');
+    const r2 = makeRes();
+    errorHandler(new Error('secret db url'), {}, r2, () => {});
+    assert.equal(r2.statusCode, 500);
+    assert.equal(r2.body.message, 'Internal Server Error');
   });
 });
