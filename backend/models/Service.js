@@ -25,6 +25,8 @@ const ServiceSchema = new mongoose.Schema(
     port: {
       type: Number,
       required: true,
+      min: 1,
+      max: 65535,
     },
     status: {
       type: String,
@@ -35,6 +37,7 @@ const ServiceSchema = new mongoose.Schema(
     responseTimeMs: {
       type: Number,
       default: 12,
+      min: 0,
     },
     uptimePercent: {
       type: Number,
