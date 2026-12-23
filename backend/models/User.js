@@ -51,6 +51,12 @@ const UserSchema = new mongoose.Schema(
   },
   {
     timestamps: true,
+    toJSON: {
+      transform: (_doc, ret) => {
+        delete ret.password;
+        return ret;
+      },
+    },
   }
 );
 
@@ -66,6 +72,7 @@ UserSchema.pre('save', async function (next) {
 
 // Compare entered password with hashed password
 UserSchema.methods.matchPassword = async function (enteredPassword) {
+  if (typeof enteredPassword !== 'string' || !this.password) return false;
   return await bcrypt.compare(enteredPassword, this.password);
 };
 
@@ -74,7 +81,7 @@ UserSchema.methods.getSignedJwtToken = function () {
   return jwt.sign(
     { id: this._id, role: this.role, email: this.email, name: this.name },
     getJwtSecret(),
-    { expiresIn: process.env.JWT_EXPIRES_IN || '7d' }
+    { algorithm: 'HS256', expiresIn: process.env.JWT_EXPIRES_IN || '7d' }
   );
 };
 
