@@ -17,6 +17,13 @@ const IncidentModal = ({ isOpen, onClose, onIncidentCreated, initialAlert }) => 
   const [error, setError] = useState('');
 
   useEffect(() => {
+    if (!isOpen) return undefined;
+    const onKeyDown = (e) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
+  useEffect(() => {
     const fetchServers = async () => {
       try {
         const res = await api.get('/servers');
