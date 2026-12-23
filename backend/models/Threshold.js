@@ -53,18 +53,22 @@ const ThresholdSchema = new mongoose.Schema(
     networkWarningMbps: {
       type: Number,
       default: 100,
+      min: 0,
     },
     networkCriticalMbps: {
       type: Number,
       default: 250,
+      min: 0,
     },
     responseTimeWarningMs: {
       type: Number,
       default: 300,
+      min: 0,
     },
     responseTimeCriticalMs: {
       type: Number,
       default: 1000,
+      min: 0,
     },
   },
   {
